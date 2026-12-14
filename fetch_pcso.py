@@ -4,7 +4,6 @@ import requests
 from bs4 import BeautifulSoup
 from render_draw import create_full_draw_video
 
-# Uses Philippine Standard Time (UTC+8)
 PHT = datetime.timezone(datetime.timedelta(hours=8))
 
 def get_current_draw_slot():
@@ -17,44 +16,32 @@ def get_current_draw_slot():
     else:
         return "9:00 PM", now
 
-def parse_rows_from_html(html: str, draw_time: str, now: datetime.datetime):
+def parse_inquirer_daily(html: str, draw_time: str):
     soup = BeautifulSoup(html, "html.parser")
-    rows = soup.select("table tr")
     games = {}
+    slot_tag = draw_time.replace(":00 ", "")  # "2PM", "5PM", "9PM"
 
-    # Support both "12/14/2026" and "December 14, 2026"
-    date_slash_no_pad = now.strftime("%-m/%-d/%Y")
-    date_slash_pad = now.strftime("%m/%d/%Y")
-    date_long = now.strftime("%B %-d, %Y")
-    date_long_pad = now.strftime("%B %d, %Y")
-    valid_dates = {date_slash_no_pad, date_slash_pad, date_long, date_long_pad}
-
-    slot_tag = draw_time.replace(":00 ", "")  # "2PM", "5PM", or "9PM"
-
-    for row in rows:
+    for row in soup.select("table tr"):
         cols = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
-        if len(cols) < 3:
-            continue
-
-        row_text = " | ".join(cols)
-        if not any(d in row_text for d in valid_dates):
+        if len(cols) < 2:
             continue
 
         game_title = cols[0].upper()
         combo = cols[1]
+        if "AWAITING" in combo.upper() or "TBA" in combo.upper():
+            continue
+
         nums = re.findall(r"\d+", combo)
         if not nums:
             continue
 
-        # 2D & 3D draws (slot-specific)
-        if slot_tag in game_title or draw_time in game_title:
-            if "2D" in game_title or "EZ2" in game_title:
+        if "2D" in game_title and (slot_tag in game_title or len(nums) == 2):
+            if slot_tag in game_title or "2D LOTTO (EZ2)" not in games:
                 games["2D LOTTO (EZ2)"] = nums[:2]
-            elif "3D" in game_title or "SWERTRES" in game_title:
+        elif "3D" in game_title and (slot_tag in game_title or len(nums) == 3):
+            if slot_tag in game_title or "3D LOTTO (SWERTRES)" not in games:
                 games["3D LOTTO (SWERTRES)"] = nums[:3]
-
-        # Evening-only major draws (9:00 PM)
-        if draw_time == "9:00 PM":
+        elif draw_time == "9:00 PM":
             if "4D" in game_title:
                 games["4D LOTTO"] = nums[:4]
             elif "6D" in game_title:
@@ -72,30 +59,67 @@ def parse_rows_from_html(html: str, draw_time: str, now: datetime.datetime):
 
     return games
 
+def parse_lottopcso_digit_page(html: str, draw_time: str, expected_len: int):
+    soup = BeautifulSoup(html, "html.parser")
+    for row in soup.select("table tr"):
+        cols = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
+        if len(cols) < 2:
+            continue
+        time_col = cols[0].upper().replace(" ", "")
+        target_1 = draw_time.upper().replace(" ", "")       # "5:00PM"
+        target_2 = draw_time.replace(":00 ", "").upper()    # "5PM"
+        if target_1 in time_col or target_2 in time_col:
+            combo = cols[1]
+            if "STAND BY" in combo.upper() or "TBA" in combo.upper():
+                return None
+            nums = re.findall(r"\d+", combo)
+            if len(nums) >= expected_len:
+                return nums[:expected_len]
+    return None
+
 def fetch_latest_pcso_results(draw_time: str, now: datetime.datetime):
-    sources = [
-        "https://pcso.gov.ph",
-        "https://lottopcso.com",
-        "https://pcsolottoresult.com",
-    ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
     }
+    month_slug = now.strftime("%B").lower()
+    day_num = now.day
+    year_num = now.year
 
-    for url in sources:
+    # 1. Primary source: Inquirer daily PCSO results page
+    inq_url = f"https://www.inquirer.net/lotto-results/{month_slug}-{day_num}-{year_num}"
+    try:
+        resp = requests.get(inq_url, headers=headers, timeout=15)
+        print(f"Checked {inq_url} -> HTTP {resp.status_code}")
+        if resp.status_code == 200:
+            games = parse_inquirer_daily(resp.text, draw_time)
+            if games:
+                print("Scraped live games from Inquirer:", games)
+                return games
+    except Exception as e:
+        print(f"Inquirer fetch warning: {e}")
+
+    # 2. Backup source: LottoPCSO dedicated daily 2D & 3D pages
+    games = {}
+    ez2_url = f"https://lottopcso.com{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
+    swer_url = f"https://www.lottopcso.com/swertres-3d-lotto-results-today-{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
+
+    for label, url, count in [
+        ("2D LOTTO (EZ2)", ez2_url, 2),
+        ("3D LOTTO (SWERTRES)", swer_url, 3),
+    ]:
         try:
             resp = requests.get(url, headers=headers, timeout=15)
             print(f"Checked {url} -> HTTP {resp.status_code}")
-            if resp.status_code != 200:
-                continue
-
-            games = parse_rows_from_html(resp.text, draw_time, now)
-            if games:
-                print("Scraped live games:", games)
-                return games
+            if resp.status_code == 200:
+                nums = parse_lottopcso_digit_page(resp.text, draw_time, count)
+                if nums:
+                    games[label] = nums
         except Exception as e:
-            print(f"Fetch warning on {url}: {e}")
+            print(f"LottoPCSO fetch warning ({label}): {e}")
+
+    if games:
+        print("Scraped live games from LottoPCSO:", games)
+        return games
 
     print("WARNING: No live games matched; falling back to sample numbers.")
     return None
