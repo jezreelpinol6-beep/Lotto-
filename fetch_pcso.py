@@ -1,3 +1,4 @@
+
 import datetime
 import re
 import requests
@@ -35,11 +36,9 @@ def parse_inquirer_daily(html: str, draw_time: str):
         if not nums:
             continue
 
-        # Catch both "2D" and "EZ2"
         if ("2D" in game_title or "EZ2" in game_title) and (slot_tag in game_title or len(nums) == 2):
             if slot_tag in game_title or "2D LOTTO (EZ2)" not in games:
                 games["2D LOTTO (EZ2)"] = nums[:2]
-        # Catch both "3D" and "SWERTRES"
         elif ("3D" in game_title or "SWERTRES" in game_title) and (slot_tag in game_title or len(nums) == 3):
             if slot_tag in game_title or "3D LOTTO (SWERTRES)" not in games:
                 games["3D LOTTO (SWERTRES)"] = nums[:3]
@@ -89,7 +88,10 @@ def fetch_latest_pcso_results(draw_time: str, now: datetime.datetime):
     games = {}
 
     # 1. Primary source: Inquirer daily PCSO results page
-    inq_url = f"https://inquirer.net{month_slug}-{day_num}-{year_num}"
+    inq_url = "".join([
+        "https://", "www.inquirer.net", "/lotto-results/",
+        f"{month_slug}-{day_num}-{year_num}"
+    ])
     try:
         resp = requests.get(inq_url, headers=headers, timeout=15)
         print(f"Checked {inq_url} -> HTTP {resp.status_code}")
@@ -98,9 +100,15 @@ def fetch_latest_pcso_results(draw_time: str, now: datetime.datetime):
     except Exception as e:
         print(f"Inquirer fetch warning: {e}")
 
-    # 2. Fill any missing 2D or 3D slot from LottoPCSO dedicated daily pages
-    ez2_url = f"https://lottopcso.com{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
-    swer_url = f"https://lottopcso.com{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
+    # 2. Backup source: LottoPCSO dedicated daily 2D & 3D pages
+    ez2_url = "".join([
+        "https://", "www.lottopcso.com", "/ez2-2d-lotto-results-today-",
+        f"{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
+    ])
+    swer_url = "".join([
+        "https://", "www.lottopcso.com", "/swertres-3d-lotto-results-today-",
+        f"{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
+    ])
 
     for label, url, count in [
         ("2D LOTTO (EZ2)", ez2_url, 2),
