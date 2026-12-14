@@ -35,10 +35,12 @@ def parse_inquirer_daily(html: str, draw_time: str):
         if not nums:
             continue
 
-        if "2D" in game_title and (slot_tag in game_title or len(nums) == 2):
+        # Catch both "2D" and "EZ2"
+        if ("2D" in game_title or "EZ2" in game_title) and (slot_tag in game_title or len(nums) == 2):
             if slot_tag in game_title or "2D LOTTO (EZ2)" not in games:
                 games["2D LOTTO (EZ2)"] = nums[:2]
-        elif "3D" in game_title and (slot_tag in game_title or len(nums) == 3):
+        # Catch both "3D" and "SWERTRES"
+        elif ("3D" in game_title or "SWERTRES" in game_title) and (slot_tag in game_title or len(nums) == 3):
             if slot_tag in game_title or "3D LOTTO (SWERTRES)" not in games:
                 games["3D LOTTO (SWERTRES)"] = nums[:3]
         elif draw_time == "9:00 PM":
@@ -84,29 +86,28 @@ def fetch_latest_pcso_results(draw_time: str, now: datetime.datetime):
     month_slug = now.strftime("%B").lower()
     day_num = now.day
     year_num = now.year
+    games = {}
 
     # 1. Primary source: Inquirer daily PCSO results page
-    inq_url = f"https://www.inquirer.net/lotto-results/{month_slug}-{day_num}-{year_num}"
+    inq_url = f"https://inquirer.net{month_slug}-{day_num}-{year_num}"
     try:
         resp = requests.get(inq_url, headers=headers, timeout=15)
         print(f"Checked {inq_url} -> HTTP {resp.status_code}")
         if resp.status_code == 200:
-            games = parse_inquirer_daily(resp.text, draw_time)
-            if games:
-                print("Scraped live games from Inquirer:", games)
-                return games
+            games.update(parse_inquirer_daily(resp.text, draw_time))
     except Exception as e:
         print(f"Inquirer fetch warning: {e}")
 
-    # 2. Backup source: LottoPCSO dedicated daily 2D & 3D pages
-    games = {}
+    # 2. Fill any missing 2D or 3D slot from LottoPCSO dedicated daily pages
     ez2_url = f"https://lottopcso.com{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
-    swer_url = f"https://www.lottopcso.com/swertres-3d-lotto-results-today-{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
+    swer_url = f"https://lottopcso.com{month_slug}-{day_num}-{year_num}-2pm-5pm-9pm-draw/"
 
     for label, url, count in [
         ("2D LOTTO (EZ2)", ez2_url, 2),
         ("3D LOTTO (SWERTRES)", swer_url, 3),
     ]:
+        if label in games:
+            continue
         try:
             resp = requests.get(url, headers=headers, timeout=15)
             print(f"Checked {url} -> HTTP {resp.status_code}")
@@ -117,9 +118,18 @@ def fetch_latest_pcso_results(draw_time: str, now: datetime.datetime):
         except Exception as e:
             print(f"LottoPCSO fetch warning ({label}): {e}")
 
-    if games:
-        print("Scraped live games from LottoPCSO:", games)
-        return games
+    # Keep 2D listed above 3D on screen
+    ordered_games = {}
+    for key in ["2D LOTTO (EZ2)", "3D LOTTO (SWERTRES)"]:
+        if key in games:
+            ordered_games[key] = games[key]
+    for key, val in games.items():
+        if key not in ordered_games:
+            ordered_games[key] = val
+
+    if ordered_games:
+        print("Scraped live games:", ordered_games)
+        return ordered_games
 
     print("WARNING: No live games matched; falling back to sample numbers.")
     return None
